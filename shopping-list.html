@@ -310,6 +310,14 @@ body.dark .card:not(.done) .card-name::placeholder{color:var(--ink-faint);text-s
 .field.full{grid-column:1/-1;}
 .field input:focus, .field select:focus{outline:2px solid var(--green);outline-offset:0;}
 
+.rank-badge{font-size:14px;font-weight:700;color:var(--amber-deep);line-height:1;}
+.rank-row{flex-wrap:wrap;}
+.rank-buttons{display:flex;flex-wrap:wrap;gap:4px;}
+.rank-buttons button{background:var(--input-bg);border:1px solid var(--line);border-radius:8px;font-size:15px;padding:4px 8px;cursor:pointer;opacity:0.35;color:var(--ink);}
+.rank-buttons button.rank-none{font-size:12px;padding:4px 10px;}
+.rank-buttons button.active{opacity:1;border-color:var(--amber);background:var(--amber-soft);color:var(--amber-deep);}
+.tobuy-line{font-size:12px;font-weight:600;color:var(--amber-deep);margin-top:2px;}
+
 .toggle-row{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-soft);margin-top:10px;}
 .toggle-row input{width:13px;height:13px;accent-color:var(--green);}
 
@@ -397,6 +405,7 @@ body.dark .card:not(.done) .card-name::placeholder{color:var(--ink-faint);text-s
       </div>
     </div>
     <div class="stats-line" id="statsLine">Your ledger is empty</div>
+    <div class="tobuy-line" id="toBuyLine" style="display:none;"></div>
 
     <div class="backup-banner restock-banner" id="restockBanner">
       <div class="bb-text" id="restockBannerText"></div>
@@ -646,8 +655,17 @@ function effectiveUnitPrice(entry){
 // Sub-item display order: grouped by unit family (so $/kg and $/ea entries
 // aren't interleaved), cheapest effective unit price first within each
 // family (👎 entries last within their family), entries with no computable price last. Ties keep entry order.
+const RANK_MAX = 5;
+const RANK_SYMBOLS = ['','①','②','③','④','⑤'];
+function rankOf(e){
+  const r = Math.round(Number(e && e.rank));
+  return (r>=1 && r<=RANK_MAX) ? r : 0; // 0 = no rank
+}
 function sortEntriesForDisplay(entries){
   return [...entries].sort((a,b)=>{
+    // Rank first: ① ② ③ ④ ⑤, then unranked rows; a rank beats 👎 and beats a missing price.
+    const ra = rankOf(a) || 99, rb = rankOf(b) || 99;
+    if(ra !== rb) return ra - rb;
     const ca = effectiveUnitPrice(a);
     const cb = effectiveUnitPrice(b);
     if(!ca && !cb) return 0;
@@ -684,8 +702,39 @@ function bestEntry(product){
   return { byFamily, headline: byFamily[headlineFamily], familyCount: families.length };
 }
 
+// Price paid (the red "Paid" number, not the Woolworths-discounted one, never times qty) of an
+// item's top row = first row in the display order. Returns null when it can't be known.
+function toBuyPriceOf(product){
+  const priced = (product.entries||[]).filter(e=>Number(e.price)>0);
+  if(priced.length===0) return null;
+  const top = sortEntriesForDisplay(priced)[0];
+  // Several priced rows but none has a qty (so no unit price) and none is ranked: can't tell which is on top.
+  if(!effectiveUnitPrice(top) && priced.length>1 && rankOf(top)===0) return null;
+  return Number(top.price);
+}
+function updateToBuyLine(){
+  const el = document.getElementById('toBuyLine');
+  if(!el) return;
+  const toBuy = state.products.filter(p=>!p.tick);
+  if(toBuy.length===0){ el.style.display = 'none'; el.textContent = ''; return; }
+  let sum = 0, noPrice = 0;
+  toBuy.forEach(p=>{
+    const v = toBuyPriceOf(p);
+    if(v===null) noPrice++; else sum += v;
+  });
+  let text;
+  if(noPrice===toBuy.length) text = `${toBuy.length} to buy · no prices yet`;
+  else {
+    text = `${toBuy.length} to buy · about ${fmt(sum)}`;
+    if(noPrice>0) text += ` · ${noPrice} ${noPrice===1?'has':'have'} no price`;
+  }
+  el.textContent = text;
+  el.style.display = 'block';
+}
+
 function updateStatsLine(){
   const el = document.getElementById('statsLine');
+  updateToBuyLine();
   const total = state.products.length;
   if(total===0){ el.textContent = 'Your ledger is empty'; return; }
   const done = state.products.filter(p=>p.tick).length;
@@ -917,6 +966,7 @@ function priceCells(entry){
 // then origin, quality emoji and 📦 (using) at the end.
 function brandCellHTML(entry, hideStore){
   const parts = [];
+  if(rankOf(entry)) parts.push(`<span class="rank-badge" title="Rank ${rankOf(entry)}">${RANK_SYMBOLS[rankOf(entry)]}</span>`);
   if(hideStore){
     parts.push(entry.brand ? brandPill(entry.brand) : `<span class="placeholder">no brand</span>`);
   } else if(entry.store || entry.brand){
@@ -1201,6 +1251,7 @@ function applyStateShape(parsed){
       if(typeof e.regularPrice !== 'string') e.regularPrice = e.regularPrice ? String(e.regularPrice) : '';
       if(typeof e.quality !== 'string') e.quality = '';
       if(typeof e.origin !== 'string') e.origin = '';
+      e.rank = rankOf(e); // 0 = none, 1–5 = rank
     });
   });
   return migrateSummaryTicks();
@@ -1748,7 +1799,7 @@ function renderInner(){
     addBtn.textContent = '+ Add store / price';
     addBtn.addEventListener('click', ()=>{
       const newEntry = { id: uid(), store:'', brand:'', price:'', qty:'', unit:'g', notes:'',
-        isWool:false, preferred:true, usingNow:false, onSpecial:false, regularPrice:'', quality:'', origin:'' };
+        isWool:false, preferred:true, usingNow:false, onSpecial:false, regularPrice:'', quality:'', origin:'', rank:0 };
       product.entries.push(newEntry);
       expandedEntries.add(newEntry.id);
       saveState(); render();
@@ -1831,6 +1882,14 @@ function buildEntryForm(product, entry){
         <button data-q="good" class="${entry.quality==='good'?'active':''}" title="Good">👍</button>
         <button data-q="ok" class="${entry.quality==='ok'?'active':''}" title="Okay">😐</button>
         <button data-q="bad" class="${entry.quality==='bad'?'active':''}" title="Not great">👎</button>
+      </div>
+    </div>
+
+    <div class="quality-row rank-row">
+      <label>Rank</label>
+      <div class="rank-buttons">
+        ${[1,2,3,4,5].map(n=>`<button data-rank="${n}" class="${rankOf(entry)===n?'active':''}" title="Rank ${n}">${RANK_SYMBOLS[n]}</button>`).join('')}
+        <button data-rank="0" class="rank-none ${rankOf(entry)===0?'active':''}" title="No rank">None</button>
       </div>
     </div>
 
@@ -1934,6 +1993,23 @@ function buildEntryForm(product, entry){
     });
   });
 
+  form.querySelectorAll('.rank-buttons button').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const n = Number(btn.dataset.rank);
+      if(n===0 || rankOf(entry)===n){ entry.rank = 0; }   // None, or tap the active rank again to clear it
+      else {
+        // one row per rank in a card: the rank moves here from whichever row had it
+        const other = product.entries.find(x=>x!==entry && rankOf(x)===n);
+        if(other){
+          other.rank = 0;
+          const lbl = [other.store, other.brand].filter(Boolean).join(' · ') || 'another row';
+          showToast(`${RANK_SYMBOLS[n]} moved here from ${shortName(lbl)}`, 2600);
+        }
+        entry.rank = n;
+      }
+      saveState(); render();
+    });
+  });
   form.querySelector('[data-role="usingBtn"]').addEventListener('click', ()=>{
     const turningOn = !entry.usingNow;
     product.entries.forEach(e=> e.usingNow = false);
@@ -1948,6 +2024,7 @@ function buildEntryForm(product, entry){
     // Exact copy (tick and Using included); original collapses so the copy opens for editing.
     const copy = JSON.parse(JSON.stringify(entry));
     copy.id = uid();
+    copy.rank = 0; // one row per rank: the copy starts unranked
     product.entries.push(copy);
     expandedEntries.delete(entry.id);
     expandedEntries.add(copy.id);
@@ -2129,6 +2206,7 @@ function importFromCSV(text){
   const colLastBought = findCol(headers,'lastbought','last bought','bought date','purchasedate');
   const colRepurchaseDays = findCol(headers,'repurchasedays','repurchase days','buy again every');
   const colUsing = findCol(headers,'usingnow','using now','using');
+  const colRank = findCol(headers,'rank');
 
   if(colName===-1) return { added:0, itemsTouched:0, error:'Could not find an Item/Product/Name column.' };
 
@@ -2173,6 +2251,7 @@ function importFromCSV(text){
       regularPrice: colRegular!==-1 ? sanitizeNumericInput(r[colRegular]) : '',
       preferred: colPreferred!==-1 ? toBool(r[colPreferred]) : true,
       usingNow: colUsing!==-1 ? toBool(r[colUsing]) : false,
+      rank: colRank!==-1 ? rankOf({rank: r[colRank]}) : 0,
       isWool: false
     };
     if(colQuality!==-1){
@@ -2232,17 +2311,17 @@ function csvEscape(v){
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
 function exportToCSV(){
-  const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow'];
+  const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow','Rank'];
   const lines = [fields.join(',')];
   for(const p of state.products){
     if(p.entries.length===0){
-      lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','',''].map(csvEscape).join(','));
+      lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','','',''].map(csvEscape).join(','));
       continue;
     }
     for(const e of p.entries){
       lines.push([
         p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', e.store, e.brand, e.price, e.qty, e.unit,
-        e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':''
+        e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':'', rankOf(e)||''
       ].map(csvEscape).join(','));
     }
   }
