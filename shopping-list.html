@@ -957,6 +957,9 @@ function priceCells(entry){
   const lbl = escapeHtml(calc.baseLabel);
   let paid = `<div style="color:#FF8A8A;font-weight:700;">${entry.onSpecial?'⭐️ ':''}${fmt(price)}</div>`;
   if(regularPrice) paid += `<div style="color:#FFBC6B;font-weight:700;">${fmt(regularPrice)}</div>`;
+  // Pack size (qty + unit, e.g. 500 g) — small, faint line under the Paid prices.
+  const packUnit = unitMeta[entry.unit] ? entry.unit : 'ea';
+  paid += `<div class="pack-size" style="font-family:'Inter',sans-serif;font-size:10px;font-weight:500;color:var(--ink-faint);">${escapeHtml(String(Number(entry.qty)))} ${escapeHtml(packUnit)}</div>`;
   let unit = `<div style="color:#74C0FC;font-weight:700;">${fmt(calc.raw)}/${lbl}</div>`;
   if(entry.isWool) unit += `<div style="color:#69DB7C;font-weight:700;">🟥 ${fmt(calc.eff)}/${lbl}</div>`;
   return { paid, unit };
