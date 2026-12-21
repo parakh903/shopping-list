@@ -1234,6 +1234,21 @@ async function storageSet(key, value){
   }catch(e){ return null; }
 }
 
+// Only one row per item may be marked Using; if old data has several, the first in list order keeps it.
+function enforceSingleUsing(){
+  let changed = false;
+  (state.products||[]).forEach(p=>{
+    let seen = false;
+    (p.entries||[]).forEach(e=>{
+      if(e.usingNow){
+        if(seen){ e.usingNow = false; changed = true; }
+        else seen = true;
+      }
+    });
+  });
+  return changed;
+}
+
 function applyStateShape(parsed){
   state.products = parsed.products || [];
   state.settings = Object.assign({}, DEFAULT_SETTINGS, parsed.settings || {});
@@ -1257,7 +1272,9 @@ function applyStateShape(parsed){
       e.rank = rankOf(e); // 0 = none, 1–5 = rank
     });
   });
-  return migrateSummaryTicks();
+  const ticksMigrated = migrateSummaryTicks(); // runs first: it still reads the old Using marks
+  const usingFixed = enforceSingleUsing();
+  return ticksMigrated || usingFixed;
 }
 
 async function loadState(){
@@ -1445,7 +1462,9 @@ function connectSync(config, isInitialLoad){
 
           applyingRemote = true;
           state = candidate;
-          const migratedNow = migrateSummaryTicks();
+          const ticksMigrated = migrateSummaryTicks();
+          const usingFixed = enforceSingleUsing();
+          const migratedNow = ticksMigrated || usingFixed;
           render();
           storageSet(STORAGE_KEY, JSON.stringify(state)); // persist locally too, without pushing back up
           applyingRemote = false;
@@ -2024,10 +2043,11 @@ function buildEntryForm(product, entry){
     saveState(); render();
   });
   form.querySelector('[data-role="duplicateBtn"]').addEventListener('click', ()=>{
-    // Exact copy (tick and Using included); original collapses so the copy opens for editing.
+    // Exact copy (tick included, but not Using: only one row per item can be Using); original collapses so the copy opens for editing.
     const copy = JSON.parse(JSON.stringify(entry));
     copy.id = uid();
     copy.rank = 0; // one row per rank: the copy starts unranked
+    copy.usingNow = false; // one Using row per item: the copy starts not using
     product.entries.push(copy);
     expandedEntries.delete(entry.id);
     expandedEntries.add(copy.id);
@@ -2621,7 +2641,9 @@ document.getElementById('forcePullBtn').addEventListener('click', ()=>{
       state = remote;
       state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
       state.settings.sort = Object.assign({}, DEFAULT_SETTINGS.sort, state.settings.sort || {});
-      const pulledMigrated = migrateSummaryTicks();
+      const pullTicks = migrateSummaryTicks();
+      const pullUsing = enforceSingleUsing();
+      const pulledMigrated = pullTicks || pullUsing;
       render();
       storageSet(STORAGE_KEY, JSON.stringify(state));
       if(pulledMigrated) saveState();
