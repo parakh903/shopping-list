@@ -102,6 +102,17 @@ h1 .dot{color:var(--green);}
 .restock-banner .bb-text{color:var(--danger);}
 .restock-banner .bb-download{background:var(--danger);color:#fff;}
 .restock-banner .bb-dismiss{border-color:var(--danger);color:var(--danger);}
+.expiry-banner{flex-wrap:wrap;margin-left:12px;margin-right:12px;}
+.expiry-banner .bb-text{flex:1 1 100%;min-width:0;}
+.expiry-banner ul{list-style:none;margin:4px 0 0;padding:0;max-height:120px;overflow-y:auto;font-weight:400;color:var(--ink-soft);}
+.expiry-banner li{margin-top:2px;overflow-wrap:anywhere;}
+.exp-badge{display:block;font-size:11px;font-weight:700;color:var(--ink-faint);margin-top:2px;white-space:nowrap;}
+.exp-badge.soon{color:var(--amber-deep);}
+.exp-badge.expired{color:var(--danger);}
+.exp-line{display:flex;gap:4px;margin-top:6px;align-items:center;}
+.exp-line select,.exp-line input{background:var(--input-bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 2px;font-family:inherit;font-size:13px;}
+.exp-line input{flex:1;min-width:0;width:0;padding-left:6px;}
+.exp-line button{background:none;border:none;color:var(--danger);cursor:pointer;padding:6px;font-size:14px;}
 
 /* Settings / Sort panels */
 .panel{
@@ -491,6 +502,10 @@ body.dark .card:not(.done) .card-name::placeholder{color:var(--ink-faint);text-s
         <div class="settings-label" style="font-weight:700;">Combined effective discount</div>
         <span class="pct-input" id="woolCombined" style="border:none;background:none;font-weight:700;">13.4%</span>
       </div>
+      <div class="settings-row">
+        <div class="settings-label">Expiring soon<small>Days before expiry to start warning</small></div>
+        <input type="number" class="pct-input" id="expirySoonDays" min="1" max="365" step="1">
+      </div>
       <div class="settings-block">
         <div class="settings-row" style="padding-top:0;">
           <div class="settings-label">Backup reminder<small>Nags you to download a backup once a month</small></div>
@@ -560,6 +575,17 @@ body.dark .card:not(.done) .card-name::placeholder{color:var(--ink-faint);text-s
     <datalist id="brandDatalist"></datalist>
   </header>
 
+    <div class="backup-banner restock-banner expiry-banner" id="expiredBanner">
+      <div class="bb-text" id="expiredBannerText"></div>
+      <button class="bb-download" id="expiredShowBtn">Show them</button>
+      <button class="bb-dismiss" id="expiredClearBtn">Clear all expired</button>
+    </div>
+    <div class="backup-banner expiry-banner" id="soonBanner">
+      <div class="bb-text" id="soonBannerText"></div>
+      <button class="bb-download" id="soonShowBtn">Show them</button>
+      <button class="bb-dismiss" id="soonDismissBtn">Not now</button>
+    </div>
+
   <div class="list" id="productList"></div>
 </div>
 
@@ -580,6 +606,7 @@ const DEFAULT_SETTINGS = {
   backupReminderIntervalDays: 7,
   lastBackupDate: null,      // ISO date (yyyy-mm-dd) of the last downloaded backup
   backupDismissedDate: null, // ISO date the banner was last dismissed, to keep it quiet the rest of that day
+  expirySoonDays: 60,
   summaryTickMigrated: false // one-time flag (synced): old Preferred/Best/Using entries converted to "Show in summary" ticks
 };
 
@@ -591,6 +618,9 @@ let searchQuery = '';
 let restockOnly = false;          // banner's "Show them" filter (this session only)
 let restockDismissedDate = null;  // "Not now" for today; kept on this phone only, not synced
 const RESTOCK_DISMISS_KEY = 'shop-ledger-restock-dismissed';
+let expiryFilter = null;          // 'soon' | 'expired' while a banner's "Show them" is on
+let soonDismissedDate = null;     // "Not now" for today, this phone only
+const SOON_DISMISS_KEY = 'shop-ledger-expiry-dismissed';
 
 const unitOptions = ['g','kg','ml','L','ea'];
 const unitMeta = {
@@ -610,7 +640,8 @@ const SORT_FIELDS = [
   { value:'unticked-first', label:'Not ticked first' },
   { value:'ticked-first', label:'Ticked first' },
   { value:'stale-first', label:'Longest since bought' },
-  { value:'restock-due', label:'Due to restock first' }
+  { value:'restock-due', label:'Due to restock first' },
+  { value:'expiry-soonest', label:'Expiry (soonest first)' }
 ];
 
 function uid(){ return Math.random().toString(36).slice(2,9); }
@@ -881,6 +912,136 @@ function isRestockDue(p){
   return !!(p.tick && s && s.state==='overdue');
 }
 
+// --- Expiry dates. entry.expiry = [{m:1-12, y:2028, label}], month 0 / year 0 = not chosen yet.
+// Firebase drops empty arrays, so always read through expiryList().
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function expiryList(e){ return Array.isArray(e.expiry) ? e.expiry : []; }
+function isDated(p){ return p.m>=1 && p.m<=12 && p.y>0; }
+function expKey(p){ return p.y*12 + p.m; }
+function expText(p){ return `${MONTHS[p.m-1]} ${p.y}`; }
+function datedPieces(e){ return expiryList(e).filter(isDated).sort((a,b)=>expKey(a)-expKey(b)); }
+// Expired only once the whole month has ended; "soon" counts back from its last day.
+function expiryStatus(p){
+  const n = new Date();
+  const days = (Date.UTC(p.y, p.m, 0) - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5;
+  if(days < 0) return 'expired';
+  return days <= (Number(state.settings.expirySoonDays) || 60) ? 'soon' : 'ok';
+}
+function allPieces(status){
+  const out = [];
+  state.products.forEach(product=>(product.entries||[]).forEach(entry=>datedPieces(entry).forEach(piece=>{
+    if(expiryStatus(piece)===status) out.push({product, entry, piece});
+  })));
+  return out.sort((a,b)=>expKey(a.piece)-expKey(b.piece));
+}
+function hasStatus(product, status){ return product.entries.some(e=>datedPieces(e).some(p=>expiryStatus(p)===status)); }
+function earliestExpiry(product){
+  return Math.min(Infinity, ...product.entries.flatMap(e=>datedPieces(e).map(expKey)));
+}
+function expiryBadge(entry){
+  const list = datedPieces(entry);
+  if(!list.length) return '';
+  const first = list[0];
+  const more = list.length>1 ? ` +${list.length-1}` : '';
+  return `<span class="exp-badge ${expiryStatus(first)}">Exp ${expText(first)}${more}</span>`;
+}
+function updateExpiryBanners(){
+  ['expired','soon'].forEach(status=>{
+    const found = allPieces(status);
+    if(!found.length && expiryFilter===status) expiryFilter = null;
+    const showing = expiryFilter===status;
+    const show = found.length>0 && (status==='expired' || showing || soonDismissedDate!==todayISO());
+    document.getElementById(status+'Banner').classList.toggle('show', show);
+    const title = status==='expired' ? `⛔ ${found.length} expired` : `⏳ ${found.length} expiring soon`;
+    const lines = found.map(({product, entry, piece})=>
+      `<li>${escapeHtml(product.name)}${entry.brand?' · '+escapeHtml(entry.brand):''} — ${expText(piece)}${piece.label?' ('+escapeHtml(piece.label)+')':''}</li>`).join('');
+    document.getElementById(status+'BannerText').innerHTML = `${title}<ul>${lines}</ul>`;
+    document.getElementById(status+'ShowBtn').textContent = showing ? 'Show all' : 'Show them';
+  });
+  const input = document.getElementById('expirySoonDays');
+  if(document.activeElement!==input) input.value = state.settings.expirySoonDays || 60;
+}
+function clearAllExpired(){
+  const found = allPieces('expired');
+  if(!found.length || !confirm(`Clear all ${found.length} expired date${found.length===1?'':'s'}?`)) return;
+  const removed = found.map(f=>({productId:f.product.id, entryId:f.entry.id, piece:f.piece}));
+  found.forEach(f=>removePiece(f.entry, f.piece));
+  saveState(); render();
+  showUndoToast(`Cleared ${removed.length} expired`, ()=>{ removed.forEach(restorePiece); saveState(); render(); showToast('Restored ✓'); });
+}
+function removePiece(entry, piece){
+  entry.expiry = expiryList(entry).filter(p=>p!==piece);
+  if(!entry.expiry.length) delete entry.expiry;
+}
+function restorePiece(r){
+  const p = state.products.find(x=>x.id===r.productId);
+  const e = p && p.entries.find(x=>x.id===r.entryId);
+  if(e) e.expiry = expiryList(e).concat(r.piece);
+}
+function expiryFormHTML(entry){
+  const thisYear = new Date().getFullYear();
+  const lines = expiryList(entry).map((p,i)=>{
+    const years = [];
+    for(let y=thisYear-3; y<=thisYear+10; y++) years.push(y);
+    if(p.y && !years.includes(p.y)) years.push(p.y);
+    return `<div class="exp-line" data-i="${i}">
+      <select data-exp="m" aria-label="Month"><option value="0">Month</option>${MONTHS.map((m,k)=>`<option value="${k+1}" ${p.m===k+1?'selected':''}>${m}</option>`).join('')}</select>
+      <select data-exp="y" aria-label="Year"><option value="0">Year</option>${years.sort().map(y=>`<option ${p.y===y?'selected':''}>${y}</option>`).join('')}</select>
+      <input type="text" data-exp="label" data-role="expLabel${i}" data-entry-id="${entry.id}" value="${escapeAttr(p.label||'')}" placeholder="label">
+      <button data-exp="del" title="Remove date">✕</button></div>`;
+  }).join('');
+  return `<div class="quality-row" style="display:block;"><label>Expiry dates</label>${lines}
+    <button class="text-btn" data-exp="add" style="margin-top:6px;">＋ Add expiry date</button></div>`;
+}
+function wireExpiry(form, product, entry){
+  form.querySelector('[data-exp="add"]').addEventListener('click', ()=>{
+    entry.expiry = expiryList(entry).concat({m:0, y:0, label:''});
+    saveState(); render();
+  });
+  form.querySelectorAll('.exp-line').forEach(line=>{
+    const piece = expiryList(entry)[Number(line.dataset.i)];
+    line.querySelectorAll('select').forEach(sel=>sel.addEventListener('change', ()=>{
+      piece[sel.dataset.exp] = Number(sel.value);
+      saveState(); render();
+    }));
+    const label = line.querySelector('[data-exp="label"]');
+    label.addEventListener('input', ()=>{ piece.label = label.value; renderDirty = true; saveStateSoon(); });
+    label.addEventListener('blur', ()=>{ flushSave(); scheduleDirtyRender(); });
+    line.querySelector('[data-exp="del"]').addEventListener('click', ()=>{
+      const blank = !isDated(piece) && !piece.label;
+      if(!blank && !confirm(`Remove this expiry date?`)) return;
+      removePiece(entry, piece);
+      saveState(); render();
+      if(!blank) showUndoToast('Expiry date removed', ()=>{ restorePiece({productId:product.id, entryId:entry.id, piece}); saveState(); render(); showToast('Restored ✓'); });
+    });
+  });
+}
+// CSV cell: "Apr 2028 (bag); Dec 2028". Import also accepts what spreadsheets turn dates into.
+function expiryToCSV(e){
+  return datedPieces(e).map(p=>{
+    const label = String(p.label||'').replace(/;/g, ',').trim();
+    return expText(p) + (label ? ` (${label})` : '');
+  }).join('; ');
+}
+function parseExpiryDate(t){
+  let x, m, y;
+  const word = w => MONTHS.findIndex(n=>n.toLowerCase()===w.slice(0,3).toLowerCase()) + 1;
+  if(x = t.match(/^(?:\d{1,2}[ -])?([a-z]{3,9})[ \-\/](\d{2}|\d{4})$/i)){ m = word(x[1]); y = +x[2]; }
+  else if(x = t.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/)){ y = +x[1]; m = +x[2]; }
+  else if(x = t.match(/^(?:\d{1,2}\/)?(\d{1,2})\/(\d{2}|\d{4})$/)){ m = +x[1]; y = +x[2]; }
+  if(y < 100) y += 2000;
+  return (m>=1 && m<=12 && y) ? {m, y} : null;
+}
+function expiryFromCSV(cell){
+  const list = [], bad = [];
+  String(cell||'').split(';').map(t=>t.trim()).filter(Boolean).forEach(t=>{
+    const x = t.match(/^([^(]*?)\s*(?:\((.*)\))?$/);
+    const d = x && parseExpiryDate(x[1].trim());
+    if(d) list.push({m:d.m, y:d.y, label:x[2]||''}); else bad.push(t);
+  });
+  return { list, bad };
+}
+
 // Banner at the top: how many items are due, with a button to show only those.
 function updateRestockBanner(){
   const banner = document.getElementById('restockBanner');
@@ -980,7 +1141,7 @@ function brandCellHTML(entry, hideStore){
   if(entry.origin) parts.push(countryTag(entry.origin));
   if(entry.quality) parts.push(qualityEmoji(entry.quality));
   if(entry.usingNow) parts.push(`<span class="tag-symbol">📦</span>`);
-  return parts.join(' ');
+  return parts.join(' ') + expiryBadge(entry);
 }
 
 // One table for a card. Collapsed: ticked ("Show in summary") rows only.
@@ -1158,6 +1319,10 @@ function compareBy(key, a, b){
       if(!sb) return -1;
       return sa.daysRemaining - sb.daysRemaining; // most overdue (most negative) first
     }
+    case 'expiry-soonest': {
+      const xa = earliestExpiry(a), xb = earliestExpiry(b);
+      return xa===xb ? 0 : (xa<xb ? -1 : 1);
+    }
     default: return 0;
   }
 }
@@ -1290,6 +1455,8 @@ async function loadState(){
   try{
     const rd = await storageGet(RESTOCK_DISMISS_KEY);
     if(rd && rd.value) restockDismissedDate = rd.value;
+    const sd = await storageGet(SOON_DISMISS_KEY);
+    if(sd && sd.value) soonDismissedDate = sd.value;
   }catch(e){ /* nothing dismissed */ }
 
   document.getElementById('woolMonthly').value = state.settings.woolMonthly;
@@ -1655,6 +1822,7 @@ function renderInner(){
   renderDatalists();
   updateStatsLine();
   updateRestockBanner();
+  updateExpiryBanners();
 
   const list = document.getElementById('productList');
   list.innerHTML = '';
@@ -1671,6 +1839,7 @@ function renderInner(){
 
   let visibleProducts = state.products.filter(p=>productMatchesSearch(p, searchQuery));
   if(restockOnly) visibleProducts = visibleProducts.filter(isRestockDue);
+  if(expiryFilter) visibleProducts = visibleProducts.filter(p=>hasStatus(p, expiryFilter));
   visibleProducts = sortProducts(visibleProducts);
 
   if(visibleProducts.length===0){
@@ -1791,7 +1960,7 @@ function renderInner(){
       copy.name = (product.name||'') + ' (copy)';
       copy.tick = false;
       copy.lastBoughtDate = null;
-      copy.entries.forEach(e=>{ e.id = uid(); });
+      copy.entries.forEach(e=>{ e.id = uid(); delete e.expiry; });
       const idx = state.products.findIndex(p=>p.id===product.id);
       state.products.splice(idx+1, 0, copy);
       openCardId = copy.id;
@@ -1915,6 +2084,8 @@ function buildEntryForm(product, entry){
       </div>
     </div>
 
+    ${expiryFormHTML(entry)}
+
     <div class="form-actions">
       <div class="left-btns">
         <button class="text-btn ${entry.usingNow?'using-active':''}" data-role="usingBtn">📦 ${entry.usingNow?'Using now':'Mark as using'}</button>
@@ -2032,6 +2203,7 @@ function buildEntryForm(product, entry){
       saveState(); render();
     });
   });
+  wireExpiry(form, product, entry);
   form.querySelector('[data-role="usingBtn"]').addEventListener('click', ()=>{
     const turningOn = !entry.usingNow;
     product.entries.forEach(e=> e.usingNow = false);
@@ -2048,6 +2220,7 @@ function buildEntryForm(product, entry){
     copy.id = uid();
     copy.rank = 0; // one row per rank: the copy starts unranked
     copy.usingNow = false; // one Using row per item: the copy starts not using
+    delete copy.expiry; // dates belong to the physical packets, not the copy
     product.entries.push(copy);
     expandedEntries.delete(entry.id);
     expandedEntries.add(copy.id);
@@ -2230,6 +2403,8 @@ function importFromCSV(text){
   const colRepurchaseDays = findCol(headers,'repurchasedays','repurchase days','buy again every');
   const colUsing = findCol(headers,'usingnow','using now','using');
   const colRank = findCol(headers,'rank');
+  const colExpiry = findCol(headers,'expiry');
+  const badDates = [];
 
   if(colName===-1) return { added:0, itemsTouched:0, error:'Could not find an Item/Product/Name column.' };
 
@@ -2257,7 +2432,7 @@ function importFromCSV(text){
     }
     itemsTouched.add(product.id);
 
-    const hasEntryData = (colStore!==-1 && r[colStore]) || (colBrand!==-1 && r[colBrand]) || (colPrice!==-1 && r[colPrice]);
+    const hasEntryData = (colStore!==-1 && r[colStore]) || (colBrand!==-1 && r[colBrand]) || (colPrice!==-1 && r[colPrice]) || (colExpiry!==-1 && r[colExpiry]);
     if(!hasEntryData) continue;
 
     const entry = {
@@ -2285,6 +2460,11 @@ function importFromCSV(text){
     }
     entry.isWool = entry.store.toLowerCase()==='woolworths';
     if(entry.usingNow) product.entries.forEach(e=>e.usingNow=false);
+    if(colExpiry!==-1){
+      const x = expiryFromCSV(r[colExpiry]);
+      if(x.list.length) entry.expiry = x.list;
+      badDates.push(...x.bad);
+    }
 
     product.entries.push(entry);
     if(entry.store) addToMasterList('stores', entry.store);
@@ -2293,7 +2473,7 @@ function importFromCSV(text){
   }
 
   saveState();
-  return { added: rowsAdded, itemsTouched: itemsTouched.size, error: null };
+  return { added: rowsAdded, itemsTouched: itemsTouched.size, badDates, error: null };
 }
 
 document.getElementById('importFileInput').addEventListener('change', (e)=>{
@@ -2324,6 +2504,7 @@ document.getElementById('importCsvBtn').addEventListener('click', ()=>{
   } else {
     resultEl.style.color = 'var(--green-deep)';
     resultEl.textContent = `Imported ${result.added} row(s) into ${result.itemsTouched} item(s).`;
+    if(result.badDates.length) resultEl.textContent += ` Could not read these expiry dates: ${result.badDates.join(', ')}`;
     document.getElementById('importText').value = '';
     render();
   }
@@ -2334,17 +2515,17 @@ function csvEscape(v){
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
 function exportToCSV(){
-  const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow','Rank'];
+  const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow','Rank','Expiry'];
   const lines = [fields.join(',')];
   for(const p of state.products){
     if(p.entries.length===0){
-      lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','','',''].map(csvEscape).join(','));
+      lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','','','',''].map(csvEscape).join(','));
       continue;
     }
     for(const e of p.entries){
       lines.push([
         p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', e.store, e.brand, e.price, e.qty, e.unit,
-        e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':'', rankOf(e)||''
+        e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':'', rankOf(e)||'', expiryToCSV(e)
       ].map(csvEscape).join(','));
     }
   }
@@ -2465,8 +2646,28 @@ document.getElementById('testBackupBtn').addEventListener('click', ()=>{
   const res = downloadBothBackups();
   showToast(res.ok ? 'Backing up ✓ — JSON now, CSV in ~2.5s' : 'Could not create the backup file — try again.');
 });
+['expired','soon'].forEach(status=>{
+  document.getElementById(status+'ShowBtn').addEventListener('click', ()=>{
+    expiryFilter = expiryFilter===status ? null : status;
+    restockOnly = false;
+    render();
+    window.scrollTo({top:0, behavior:'smooth'});
+  });
+});
+document.getElementById('expiredClearBtn').addEventListener('click', clearAllExpired);
+document.getElementById('soonDismissBtn').addEventListener('click', ()=>{
+  if(expiryFilter==='soon') expiryFilter = null;
+  soonDismissedDate = todayISO();
+  storageSet(SOON_DISMISS_KEY, soonDismissedDate);
+  render();
+});
+document.getElementById('expirySoonDays').addEventListener('change', e=>{
+  state.settings.expirySoonDays = Math.max(1, Math.min(365, parseInt(e.target.value,10) || 60));
+  saveState(); render();
+});
 document.getElementById('restockShowBtn').addEventListener('click', ()=>{
   restockOnly = !restockOnly;
+  expiryFilter = null;
   render();
   window.scrollTo({top:0, behavior:'smooth'});
 });
