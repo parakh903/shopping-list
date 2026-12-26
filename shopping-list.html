@@ -622,6 +622,7 @@ let expiryFilter = null;          // 'soon' | 'expired' while a banner's "Show t
 let soonDismissedDate = null;     // "Not now" for today, this phone only
 const SOON_DISMISS_KEY = 'shop-ledger-expiry-dismissed';
 
+const SMALL_BASIS = { mass:'100 g', volume:'100 ml', count:'100 ea' };
 const unitOptions = ['g','kg','ml','L','ea'];
 const unitMeta = {
   g:  { family:'mass',   toBase: v=>v/1000, baseLabel:'kg' },
@@ -1110,19 +1111,21 @@ function priceTrailInlineHTML(entry){
 // orange = original price (only if special), yellow = unit price, green = the
 // Woolworths-effective unit price with 🟥 (only if the wool discount applies).
 // Returns null when the entry has no usable price yet.
-function priceCells(entry){
+function priceCells(entry, per100){
   const calc = effectiveUnitPrice(entry);
   const price = Number(entry.price);
   if(!calc || !price) return null;
   const regularPrice = entry.onSpecial && entry.regularPrice ? Number(entry.regularPrice) : null;
-  const lbl = escapeHtml(calc.baseLabel);
+  // Item-level choice: show per 100 g / 100 ml / 100 ea instead of per 1 kg / L / ea. Display only.
+  const lbl = per100 ? SMALL_BASIS[calc.family] : escapeHtml(calc.baseLabel);
+  const scale = !per100 ? 1 : (calc.family==='count' ? 100 : 0.1);
   let paid = `<div style="color:#FF8A8A;font-weight:700;">${entry.onSpecial?'⭐️ ':''}${fmt(price)}</div>`;
   if(regularPrice) paid += `<div style="color:#FFBC6B;font-weight:700;">${fmt(regularPrice)}</div>`;
   // Pack size (qty + unit, e.g. 500 g) — small, faint line under the Paid prices.
   const packUnit = unitMeta[entry.unit] ? entry.unit : 'ea';
   paid += `<div class="pack-size" style="font-family:'Inter',sans-serif;font-size:12px;font-weight:600;color:var(--ink-soft);margin-top:1px;">${escapeHtml(String(Number(entry.qty)))} ${escapeHtml(packUnit)}</div>`;
-  let unit = `<div style="color:#74C0FC;font-weight:700;">${fmt(calc.raw)}/${lbl}</div>`;
-  if(entry.isWool) unit += `<div style="color:#69DB7C;font-weight:700;">🟥 ${fmt(calc.eff)}/${lbl}</div>`;
+  let unit = `<div style="color:#74C0FC;font-weight:700;">${fmt(calc.raw*scale)}/${lbl}</div>`;
+  if(entry.isWool) unit += `<div style="color:#69DB7C;font-weight:700;">🟥 ${fmt(calc.eff*scale)}/${lbl}</div>`;
   return { paid, unit };
 }
 
@@ -1170,7 +1173,7 @@ function buildSummaryTable(product, expanded){
     const rowOpen = expanded && expandedEntries.has(entry.id);
     const tr = document.createElement('tr');
     tr.className = 'sum-row' + (entry.notes ? ' has-note' : '') + (rowOpen ? ' open' : '');
-    const cells = priceCells(entry);
+    const cells = priceCells(entry, product.per100);
     tr.innerHTML = `<td><div class="brandline">${brandCellHTML(entry, sameStore)}</div></td>` +
       (cells
         ? `<td class="c-paid">${cells.paid}</td><td class="c-unit">${cells.unit}</td>`
@@ -1948,6 +1951,21 @@ function renderInner(){
       saveState(); render();
     });
 
+    const basisWrap = document.createElement('div');
+    basisWrap.className = 'item-date-wrap';
+    const fams = [...new Set(product.entries.map(e=>(unitMeta[e.unit]||unitMeta.ea).family))];
+    const big = { mass:'1 kg', volume:'1 L', count:'1 ea' };
+    basisWrap.innerHTML = `
+      <span class="item-date-label">⚖️ Price per</span>
+      <select class="item-basis-select" style="background:var(--input-bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px;font-family:inherit;font-size:13px;">
+        <option value="">${fams.map(f=>big[f]).join(' / ') || '1 kg / L / ea'}</option>
+        <option value="100" ${product.per100?'selected':''}>${fams.map(f=>SMALL_BASIS[f]).join(' / ') || '100 g / ml / ea'}</option>
+      </select>`;
+    basisWrap.querySelector('select').addEventListener('change', e=>{
+      product.per100 = e.target.value==='100';
+      saveState(); render();
+    });
+
     const toolbar = document.createElement('div');
     toolbar.className = 'entries-toolbar';
     const dupItemBtn = document.createElement('button');
@@ -1999,6 +2017,7 @@ function renderInner(){
     entriesWrap.appendChild(noteWrap);
     entriesWrap.appendChild(dateWrap);
     entriesWrap.appendChild(repeatWrap);
+    entriesWrap.appendChild(basisWrap);
     entriesWrap.appendChild(toolbar);
 
     card.appendChild(entriesWrap);
