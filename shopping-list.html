@@ -2536,12 +2536,15 @@ function csvEscape(v){
 function exportToCSV(){
   const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow','Rank','Expiry'];
   const lines = [fields.join(',')];
-  for(const p of state.products){
+  // Same order as the screen: current item sort, then ticked rows, then unticked (as in an expanded card).
+  for(const p of sortProducts(state.products)){
     if(p.entries.length===0){
       lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','','','',''].map(csvEscape).join(','));
       continue;
     }
-    for(const e of p.entries){
+    const rows = sortEntriesForDisplay(p.entries.filter(e=>e.preferred))
+      .concat(sortEntriesForDisplay(p.entries.filter(e=>!e.preferred)));
+    for(const e of rows){
       lines.push([
         p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', e.store, e.brand, e.price, e.qty, e.unit,
         e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':'', rankOf(e)||'', expiryToCSV(e)
