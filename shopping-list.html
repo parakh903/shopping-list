@@ -2382,8 +2382,8 @@ function parseCSV(text){
 }
 
 function findCol(headers, ...aliases){
-  const idx = headers.findIndex(h=> aliases.some(a=> h===a || h.includes(a)));
-  return idx;
+  const exact = headers.findIndex(h=> aliases.includes(h));
+  return exact!==-1 ? exact : headers.findIndex(h=> aliases.some(a=> h.includes(a)));
 }
 
 function toBool(v){
@@ -2423,6 +2423,9 @@ function importFromCSV(text){
   const colUsing = findCol(headers,'usingnow','using now','using');
   const colRank = findCol(headers,'rank');
   const colExpiry = findCol(headers,'expiry');
+  const colItemNotes = findCol(headers,'itemnotes','item notes');
+  const colWool = findCol(headers,'wooldiscount');
+  const colPricePer = findCol(headers,'priceper');
   const badDates = [];
 
   if(colName===-1) return { added:0, itemsTouched:0, error:'Could not find an Item/Product/Name column.' };
@@ -2449,6 +2452,8 @@ function importFromCSV(text){
       const days = parseInt(r[colRepurchaseDays], 10);
       if(days > 0) product.repurchaseDays = days;
     }
+    if(colItemNotes!==-1 && r[colItemNotes] && !product.notes) product.notes = r[colItemNotes].trim();
+    if(colPricePer!==-1 && (r[colPricePer]||'').trim().startsWith('100')) product.per100 = true;
     itemsTouched.add(product.id);
 
     const hasEntryData = (colStore!==-1 && r[colStore]) || (colBrand!==-1 && r[colBrand]) || (colPrice!==-1 && r[colPrice]) || (colExpiry!==-1 && r[colExpiry]);
@@ -2477,7 +2482,7 @@ function importFromCSV(text){
       else if(q.includes('bad')||q.includes('poor')||q==='👎') entry.quality='bad';
       else if(q) entry.quality='ok';
     }
-    entry.isWool = entry.store.toLowerCase()==='woolworths';
+    entry.isWool = entry.store.toLowerCase()==='woolworths' && (colWool===-1 || !r[colWool] || toBool(r[colWool]));
     if(entry.usingNow) product.entries.forEach(e=>e.usingNow=false);
     if(colExpiry!==-1){
       const x = expiryFromCSV(r[colExpiry]);
@@ -2534,21 +2539,31 @@ function csvEscape(v){
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
 function exportToCSV(){
-  const fields = ['Item','Tick','LastBought','RepurchaseDays','Store','Brand','Price','Qty','Unit','Notes','Origin','Quality','Special','RegularPrice','Preferred','UsingNow','Rank','Expiry'];
+  // Columns follow the card from left to right and top to bottom; form-only settings come last.
+  const fields = ['Item','Tick','Rank','Store','Brand','Origin','Quality','UsingNow','Expiry','Special','Price','RegularPrice','Qty','Unit','PerUnit','WoolPerUnit','Notes','ItemNotes','LastBought','RepurchaseDays','Due','Preferred','WoolDiscount','PricePer'];
   const lines = [fields.join(',')];
   // Same order as the screen: current item sort, then ticked rows, then unticked (as in an expanded card).
   for(const p of sortProducts(state.products)){
-    if(p.entries.length===0){
-      lines.push([p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', '','','','','',p.notes||'','','','','','','','',''].map(csvEscape).join(','));
-      continue;
-    }
+    const s = p.lastBoughtDate ? getRestockStatus(p) : null;
+    const due = !s ? '' : s.state!=='overdue' ? `Due in ${s.daysRemaining} day${s.daysRemaining===1?'':'s'} (${s.dueLabel})`
+      : (s.daysRemaining===0 ? 'Due today' : s.text);
+    const item = { Item:p.name, Tick:p.tick?'Yes':'No', ItemNotes:p.notes, LastBought:p.lastBoughtDate, RepurchaseDays:p.repurchaseDays, Due:due };
+    const add = row => lines.push(fields.map(f=>csvEscape(row[f])).join(','));
+    if(p.entries.length===0){ add(item); continue; }
     const rows = sortEntriesForDisplay(p.entries.filter(e=>e.preferred))
       .concat(sortEntriesForDisplay(p.entries.filter(e=>!e.preferred)));
     for(const e of rows){
-      lines.push([
-        p.name, p.tick?'Yes':'No', p.lastBoughtDate||'', p.repurchaseDays||'', e.store, e.brand, e.price, e.qty, e.unit,
-        e.notes, e.origin, e.quality, e.onSpecial?'Yes':'', e.regularPrice, e.preferred?'Yes':'', e.usingNow?'Yes':'', rankOf(e)||'', expiryToCSV(e)
-      ].map(csvEscape).join(','));
+      // Per unit values exactly as the table shows them (including the per 100 choice).
+      const calc = Number(e.price) ? effectiveUnitPrice(e) : null;
+      const basis = calc ? (p.per100 ? SMALL_BASIS[calc.family] : calc.baseLabel) : '';
+      const scale = !calc || !p.per100 ? 1 : (calc.family==='count' ? 100 : 0.1);
+      add({ ...item, Rank:rankOf(e)||'', Store:e.store, Brand:e.brand, Origin:e.origin, Quality:e.quality,
+        UsingNow:e.usingNow?'Yes':'', Expiry:expiryToCSV(e), Special:e.onSpecial?'Yes':'', Price:e.price,
+        RegularPrice:e.regularPrice, Qty:e.qty, Unit:e.unit,
+        PerUnit: calc ? `${fmt(calc.raw*scale)}/${basis}` : '',
+        WoolPerUnit: calc && e.isWool ? `${fmt(calc.eff*scale)}/${basis}` : '',
+        Notes:e.notes, Preferred:e.preferred?'Yes':'', WoolDiscount:e.isWool?'Yes':'No',
+        PricePer: p.per100 ? SMALL_BASIS[(unitMeta[e.unit]||unitMeta.ea).family] : '' });
     }
   }
   return lines.join('\n');
