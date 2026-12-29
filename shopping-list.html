@@ -2452,7 +2452,7 @@ function importFromCSV(text){
       const days = parseInt(r[colRepurchaseDays], 10);
       if(days > 0) product.repurchaseDays = days;
     }
-    if(colItemNotes!==-1 && r[colItemNotes] && !product.notes) product.notes = r[colItemNotes].trim();
+    if(colItemNotes!==-1 && r[colItemNotes] && !product.notes) product.notes = unwrapNote(r[colItemNotes]);
     if(colPricePer!==-1 && (r[colPricePer]||'').trim().startsWith('100')) product.per100 = true;
     itemsTouched.add(product.id);
 
@@ -2466,7 +2466,7 @@ function importFromCSV(text){
       price: colPrice!==-1 ? sanitizeNumericInput(r[colPrice]) : '',
       qty: colQty!==-1 ? sanitizeNumericInput(r[colQty]) : '',
       unit: colUnit!==-1 ? normalizeUnit(r[colUnit]) : 'g',
-      notes: colNotes!==-1 ? (r[colNotes]||'').trim() : '',
+      notes: colNotes!==-1 ? unwrapNote(r[colNotes]) : '',
       origin: colOrigin!==-1 ? (r[colOrigin]||'').trim() : '',
       quality: '',
       onSpecial: colSpecial!==-1 ? toBool(r[colSpecial]) : false,
@@ -2538,6 +2538,15 @@ function csvEscape(v){
   const s = (v===undefined||v===null) ? '' : String(v);
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
 }
+// Long notes get line breaks (at spaces, about 30 characters) so spreadsheet columns stay narrow; import joins them back.
+function wrapNote(t){
+  return String(t||'').split(' ').reduce((lines, word)=>{
+    const last = lines.length-1;
+    if(last>=0 && (lines[last]+' '+word).length<=30) lines[last] += ' '+word; else lines.push(word);
+    return lines;
+  }, []).join('\n');
+}
+function unwrapNote(t){ return String(t||'').replace(/\r\n|\r|\n/g, ' ').trim(); }
 function exportToCSV(){
   // Columns follow the card from left to right and top to bottom; form-only settings come last.
   const fields = ['Item','Tick','Rank','Store','Brand','Origin','Quality','UsingNow','Expiry','Special','Price','RegularPrice','Qty','Unit','PerUnit','WoolPerUnit','Notes','ItemNotes','LastBought','RepurchaseDays','Due','Preferred','WoolDiscount','PricePer'];
@@ -2548,7 +2557,7 @@ function exportToCSV(){
     const due = !s ? '' : s.state!=='overdue' ? `Due in ${s.daysRemaining} day${s.daysRemaining===1?'':'s'} (${s.dueLabel})`
       : (s.daysRemaining===0 ? 'Due today' : s.text);
     const item = { Item:p.name, Tick:p.tick?'Yes':'No', ItemNotes:p.notes, LastBought:p.lastBoughtDate, RepurchaseDays:p.repurchaseDays, Due:due };
-    const add = row => lines.push(fields.map(f=>csvEscape(row[f])).join(','));
+    const add = row => lines.push(fields.map(f=>csvEscape(f==='Notes' || f==='ItemNotes' ? wrapNote(row[f]) : row[f])).join(','));
     if(p.entries.length===0){ add(item); continue; }
     const rows = sortEntriesForDisplay(p.entries.filter(e=>e.preferred))
       .concat(sortEntriesForDisplay(p.entries.filter(e=>!e.preferred)));
